@@ -25,7 +25,12 @@ except ImportError:
     ecodes = None  # type: ignore
     EVDEV_AVAILABLE = False
 
-from .base import DEFAULT_SHORTCUT, DEFAULT_SHORTCUT_MODE, KeyboardBackend, parse_shortcut
+from .base import (
+    DEFAULT_SHORTCUT,
+    DEFAULT_SHORTCUT_MODE,
+    KeyboardBackend,
+    parse_shortcut,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +145,9 @@ class EvdevKeyboardBackend(KeyboardBackend):
     to read from /dev/input/event* devices (member of 'input' group).
     """
 
-    def __init__(self, shortcut: str = DEFAULT_SHORTCUT, mode: str = DEFAULT_SHORTCUT_MODE):
+    def __init__(
+        self, shortcut: str = DEFAULT_SHORTCUT, mode: str = DEFAULT_SHORTCUT_MODE
+    ):
         """
         Initialize the evdev keyboard backend.
 
@@ -251,6 +258,16 @@ class EvdevKeyboardBackend(KeyboardBackend):
         for device_path in device_paths:
             try:
                 device = InputDevice(device_path)
+                # Skip virtual devices (e.g. ydotoold, keyd) — they have an empty
+                # phys string.  If we listen on them we'd react to synthetic key
+                # events emitted by ydotool during Ctrl+V injection, which causes
+                # spurious push-to-talk start/stop cycles.
+                if not device.phys:
+                    logger.debug(
+                        f"Skipping virtual input device: {device_path} ({device.name})"
+                    )
+                    device.close()
+                    continue
                 self.devices.append(device)
                 self.device_fds.append(device.fileno())
                 logger.debug(f"Opened keyboard device: {device_path} ({device.name})")
@@ -264,7 +281,9 @@ class EvdevKeyboardBackend(KeyboardBackend):
 
         # Start monitoring thread
         self.running = True
-        self.monitor_thread = threading.Thread(target=self._monitor_devices, daemon=True)
+        self.monitor_thread = threading.Thread(
+            target=self._monitor_devices, daemon=True
+        )
         self.monitor_thread.start()
 
         logger.info("Evdev keyboard listener started successfully")
@@ -305,7 +324,9 @@ class EvdevKeyboardBackend(KeyboardBackend):
                 if not self.device_fds:
                     break
 
-                readable, _, _ = select.select(self.device_fds, [], [], 1.0)  # 1 second timeout
+                readable, _, _ = select.select(
+                    self.device_fds, [], [], 1.0
+                )  # 1 second timeout
 
                 for fd in readable:
                     try:
@@ -327,7 +348,9 @@ class EvdevKeyboardBackend(KeyboardBackend):
                     except (OSError, IOError) as e:
                         # Device was disconnected - remove it to avoid busy loop
                         device_name = (
-                            device.name if device and hasattr(device, "name") else "unknown"
+                            device.name
+                            if device and hasattr(device, "name")
+                            else "unknown"
                         )
                         logger.info(f"Device disconnected: {device_name} (fd={fd})")
                         if device is not None:
@@ -371,18 +394,27 @@ class EvdevKeyboardBackend(KeyboardBackend):
                     if self._mode == "toggle":
                         # Check for double-tap
                         if (
-                            current_time - self.last_key_press_time < self.double_tap_threshold
+                            current_time - self.last_key_press_time
+                            < self.double_tap_threshold
                             and self.double_tap_callback is not None
                             and current_time - self.last_trigger_time > 0.5
                         ):
-                            logger.debug(f"Double-tap {self._modifier_key} detected (evdev)")
+                            logger.debug(
+                                f"Double-tap {self._modifier_key} detected (evdev)"
+                            )
                             self.last_trigger_time = current_time
-                            threading.Thread(target=self.double_tap_callback, daemon=True).start()
+                            threading.Thread(
+                                target=self.double_tap_callback, daemon=True
+                            ).start()
                     elif self._mode == "push_to_talk":
                         # Trigger on press
                         if self.key_press_callback is not None:
-                            logger.debug(f"Key press {self._modifier_key} detected (evdev)")
-                            threading.Thread(target=self.key_press_callback, daemon=True).start()
+                            logger.debug(
+                                f"Key press {self._modifier_key} detected (evdev)"
+                            )
+                            threading.Thread(
+                                target=self.key_press_callback, daemon=True
+                            ).start()
 
                     self.last_key_press_time = current_time
 
@@ -392,8 +424,12 @@ class EvdevKeyboardBackend(KeyboardBackend):
                     if self._mode == "push_to_talk":
                         # Trigger on release
                         if self.key_release_callback is not None:
-                            logger.debug(f"Key release {self._modifier_key} detected (evdev)")
-                            threading.Thread(target=self.key_release_callback, daemon=True).start()
+                            logger.debug(
+                                f"Key release {self._modifier_key} detected (evdev)"
+                            )
+                            threading.Thread(
+                                target=self.key_release_callback, daemon=True
+                            ).start()
 
         except Exception as e:
             logger.error(f"Error handling key event: {e}")

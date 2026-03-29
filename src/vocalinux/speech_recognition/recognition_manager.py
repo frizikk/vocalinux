@@ -123,6 +123,19 @@ def _get_supported_channels(audio, device_index: int = None) -> int:
     CHUNK = 1024
     RATE = 16000  # Use standard rate for channel testing
 
+    # Validate device index
+    if device_index is not None:
+        try:
+            device_count = audio.get_device_count()
+            if device_index < 0 or device_index >= device_count:
+                logger.warning(
+                    f"Device index {device_index} is out of range (0-{device_count-1}). "
+                    "Using default device for channel testing."
+                )
+                device_index = None
+        except (IOError, OSError, AttributeError):
+            device_index = None
+
     # Try mono first (preferred for speech recognition)
     for channels in [1, 2]:
         try:
@@ -175,6 +188,19 @@ def _get_supported_sample_rate(audio, device_index: int, channels: int = 1) -> i
 
     FORMAT = pyaudio.paInt16
     CHUNK = 1024
+
+    # Validate device index
+    if device_index is not None:
+        try:
+            device_count = audio.get_device_count()
+            if device_index < 0 or device_index >= device_count:
+                logger.warning(
+                    f"Device index {device_index} is out of range (0-{device_count-1}). "
+                    "Using default device for sample rate testing."
+                )
+                device_index = None
+        except (IOError, OSError, AttributeError):
+            device_index = None
 
     # Common sample rates to try, ordered from highest to lowest quality
     COMMON_RATES = [48000, 44100, 32000, 22050, 16000, 8000]
@@ -1596,7 +1622,8 @@ class SpeechRecognitionManager:
 
             # Log available devices for debugging
             logger.debug("Available audio input devices:")
-            for i in range(audio.get_device_count()):
+            device_count = audio.get_device_count()
+            for i in range(device_count):
                 try:
                     info = audio.get_device_info_by_index(i)
                     if info.get("maxInputChannels", 0) > 0:
@@ -1605,6 +1632,30 @@ class SpeechRecognitionManager:
                         )
                 except (IOError, OSError):
                     continue
+
+            # Validate configured device index
+            if self.audio_device_index is not None:
+                if self.audio_device_index < 0 or self.audio_device_index >= device_count:
+                    logger.warning(
+                        f"Configured audio device index {self.audio_device_index} is out of range "
+                        f"(0-{device_count-1}). Falling back to default device."
+                    )
+                    self.audio_device_index = None
+                else:
+                    try:
+                        info = audio.get_device_info_by_index(self.audio_device_index)
+                        if info.get("maxInputChannels", 0) <= 0:
+                            logger.warning(
+                                f"Configured audio device [{self.audio_device_index}] '{info.get('name')}' "
+                                "has no input channels. Falling back to default device."
+                            )
+                            self.audio_device_index = None
+                    except (IOError, OSError) as e:
+                        logger.warning(
+                            f"Could not get info for device index {self.audio_device_index}: {e}. "
+                            "Falling back to default device."
+                        )
+                        self.audio_device_index = None
 
             # Detect supported channel count first (some devices require stereo)
             CHANNELS = _get_supported_channels(audio, self.audio_device_index)
@@ -1936,28 +1987,6 @@ class SpeechRecognitionManager:
             if self.should_record:
                 self._update_state(RecognitionState.LISTENING)
         logger.info("DEBUG: _perform_recognition thread exiting")
-        """Perform speech recognition in real-time."""
-        logger.info("DEBUG: _perform_recognition thread started")
-        while self.should_record or not self._segment_queue.empty():
-            logger.debug(
-                f"DEBUG: Recognition loop - should_record={self.should_record}, queue_empty={self._segment_queue.empty()}"
-            )
-            try:
-                segment = self._segment_queue.get(timeout=0.1)
-            except queue.Empty:
-                logger.debug("DEBUG: Recognition loop - queue timeout, continuing")
-                continue
-
-            if segment is None:
-                logger.info("DEBUG: Recognition loop - got None signal, continuing")
-                continue
-
-            logger.info(f"DEBUG: Recognition loop - processing segment with {len(segment)} chunks")
-            self._update_state(RecognitionState.PROCESSING)
-            self._process_audio_buffer(segment)
-            if self.should_record:
-                self._update_state(RecognitionState.LISTENING)
-        logger.info("DEBUG: _perform_recognition thread exiting")
 
     def _enqueue_audio_segment(self, audio_buffer: List[bytes]):
         """Queue an audio segment for asynchronous transcription."""
@@ -2044,7 +2073,19 @@ class SpeechRecognitionManager:
             if audio_device_index == -1:
                 self.audio_device_index = None
             else:
-                self.audio_device_index = audio_device_index
+                # Basic validation
+                try:
+                    import pyaudio
+                    temp_audio = pyaudio.PyAudio()
+                    device_count = temp_audio.get_device_count()
+                    if audio_device_index >= 0 and audio_device_index < device_count:
+                        self.audio_device_index = audio_device_index
+                    else:
+                        logger.warning(f"Requested audio device index {audio_device_index} is out of range. Ignoring.")
+                    temp_audio.terminate()
+                except Exception:
+                    # If we can't validate, just set it and let _record_audio handle it
+                    self.audio_device_index = audio_device_index
 
         if "voice_commands_enabled" in kwargs:
             self._voice_commands_preference = kwargs.get("voice_commands_enabled")
@@ -2114,6 +2155,16 @@ class SpeechRecognitionManager:
         time.sleep(delay)
 
         try:
+            # Re-check device count as it might have changed
+            device_count = audio_instance.get_device_count()
+            if self.audio_device_index is not None:
+                if self.audio_device_index < 0 or self.audio_device_index >= device_count:
+                    logger.warning(
+                        f"Configured audio device index {self.audio_device_index} no longer available. "
+                        "Falling back to default device."
+                    )
+                    self.audio_device_index = None
+
             # Close existing stream if it exists
             if self._audio_stream:
                 try:
